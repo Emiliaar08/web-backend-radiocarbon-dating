@@ -11,7 +11,7 @@ Sequence диаграмма: весь набор HTTP запросов по би
 
 ## Дополнительное задание. Индексы в БД
 
-В ветке `codex/remains-indexes` плитка получает страницы из `GET /api/remains/page`. Параметры `page`, `limit` и `carbon_min` управляют разбиением и фильтром. Ответ содержит `data`, `total`, `page` и `limit`. Максимальный размер страницы — 100 карточек. Сортировка по содержанию C-14 и идентификатору совпадает с порядком частичного индекса `ix_remains_published_carbon_id`.
+В ветке `indexes` плитка получает страницы из `GET /api/remains/page`. Параметры `page`, `limit` и `carbon_min` управляют разбиением и фильтром. Ответ содержит `data`, `total`, `page` и `limit`. Максимальный размер страницы — 100 карточек. Сортировка по содержанию C-14 и идентификатору совпадает с порядком частичного индекса `ix_remains_published_carbon_id`.
 
 ### Запуск с отдельной демонстрационной БД
 
@@ -47,4 +47,4 @@ docker compose exec -T postgres psql -U user -d radiocarbon_indexes -v ON_ERROR_
 
 Содержимое Redis можно посмотреть командами `SCAN`, `ZCARD` и `ZRANGE ... WITHSCORES`. Для базы `/1` используйте `docker compose exec redis redis-cli -n 1`. Ключ списка имеет вид `radiocarbon:feed:<идентификатор>`.
 
-[Ветка фронтенда](https://github.com/Emiliaar08/web-frontend-radiocarbon-dating/tree/codex/remains-indexes)
+[Ветка фронтенда](https://github.com/Emiliaar08/web-frontend-radiocarbon-dating/tree/indexes)
