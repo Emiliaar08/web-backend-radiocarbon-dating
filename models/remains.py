@@ -16,6 +16,10 @@ class Remains(Base):
             name="ck_remains_publication",
         ),
         Index("uq_remains_creator_draft", "creator_id", unique=True, postgresql_where=text("status = 'draft'")),
+        Index(
+            "ix_remains_published_carbon_id", "carbon_14_pmc", "id",
+            postgresql_where=text("status = 'published'"),
+        ),
     )
 
     id = Column(Integer, primary_key=True)

@@ -9,3 +9,42 @@ Sequence диаграмма: весь набор HTTP запросов по би
 
 Без авторизации в Swagger должно быть доступно только чтение-получение данных через API, с авторизацией - методы создателя.
 
+## Дополнительное задание. Индексы в БД
+
+В ветке `codex/remains-indexes` плитка получает страницы из `GET /api/remains/page`. Параметры `page`, `limit` и `carbon_min` управляют разбиением и фильтром. Ответ содержит `data`, `total`, `page` и `limit`. Максимальный размер страницы — 100 карточек. Сортировка по содержанию C-14 и идентификатору совпадает с порядком частичного индекса `ix_remains_published_carbon_id`.
+
+### Запуск с отдельной демонстрационной БД
+
+В каталоге бэкенда запустите инфраструктуру и создайте БД один раз.
+
+```bash
+docker compose up -d postgres redis minio
+docker compose exec -T postgres createdb -U user radiocarbon_indexes
+python -m pip install -r requirements.txt
+```
+
+Укажите в локальном `.env` настройки PostgreSQL из `docker-compose.yml`, порт `5434`, `DB_HOST=127.0.0.1` и `DB_NAME=radiocarbon_indexes`. Можно установить `REDIS_URL=redis://127.0.0.1:6379/1` для отдельной базы Redis. Примените миграции, добавьте тестовые данные и запустите веб-сервис.
+
+```bash
+python -m alembic upgrade head
+docker compose exec -T postgres psql -U user -d radiocarbon_indexes -v ON_ERROR_STOP=1 < scripts/seed_index_demo.sql
+python -m uvicorn main:app --host 127.0.0.1 --port 8018
+```
+
+Скрипт добавляет 120 000 опубликованных карточек. Повторный запуск оставляет существующие карточки на месте.
+
+### Сравнение планов
+
+```bash
+docker compose exec -T postgres psql -U user -d radiocarbon_indexes -v ON_ERROR_STOP=1 < scripts/explain_index_demo.sql
+```
+
+Скрипт запускает один и тот же запрос первой страницы с порогом 195 pMC. В первом плане видно `Index Scan`, во втором — сканирование таблицы и сортировку. После замера без индекса `ROLLBACK` возвращает индекс.
+
+### Случайная лента
+
+При загрузке React отправляет `POST /api/remains/feed/session`. Сервер выдаёт отдельную cookie `radiocarbon_feed` и сохраняет в Redis до 100 опубликованных карточек с номерами от 1 до 100. Это работает для гостя и после входа. При переходе за последнюю карточку создаётся следующий набор, а уже включённые карточки исключаются до исчерпания каталога.
+
+Содержимое Redis можно посмотреть командами `SCAN`, `ZCARD` и `ZRANGE ... WITHSCORES`. Для базы `/1` используйте `docker compose exec redis redis-cli -n 1`. Ключ списка имеет вид `radiocarbon:feed:<идентификатор>`.
+
+[Ветка фронтенда](https://github.com/Emiliaar08/web-frontend-radiocarbon-dating/tree/codex/remains-indexes)

@@ -13,12 +13,13 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from minio import Minio
 from minio.error import S3Error
-from sqlalchemy import case, exists, func, select, update
+from sqlalchemy import case, exists, func, literal_column, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from core.config import settings
+from core.remains_feed import feed_batch, feed_key
 from db.session import get_db
 from models.remains import Remains
 from models.remains_likes import RemainsLikes
@@ -27,6 +28,7 @@ from api.remains_schemas import (
     LikeRequest,
     PublishRemainRequest,
     RemainResponse,
+    RemainsPage,
     ResearcherAuthRequest,
     ResearcherCreateRequest,
     ResearcherResponse,
@@ -320,12 +322,21 @@ async def set_remain_like_record(remain_id: int, researcher_id: int, liked: int,
     return True
 
 
+def published_filters(carbon_min: Decimal, carbon_max: Decimal | None, title: str | None):
+    # PostgreSQL can prove the partial index predicate even in a generic plan.
+    filters = [Remains.status == literal_column("'published'"), Remains.carbon_14_pmc >= carbon_min]
+    if carbon_max is not None:
+        filters.append(Remains.carbon_14_pmc <= carbon_max)
+    if title:
+        filters.append(Remains.title.ilike(f"%{title.strip()}%"))
+    return filters
+
+
 @router.get(
     "/remains",
     response_model=list[RemainResponse],
     tags=["Останки"],
     summary="Получить опубликованные останки",
-    description="Публичный список с фильтрами по названию и содержанию C-14. Если передана cookie, в ответе также вычисляются признаки автора и лайка.",
 )
 async def list_remains(
     db: Database,
@@ -336,26 +347,60 @@ async def list_remains(
     limit: int = Query(default=100, ge=1, le=100),
 ):
     researcher_id = researcher.id if researcher else 0
-    statement = remain_query(researcher_id).where(
-        Remains.status == "published",
-        Remains.carbon_14_pmc >= carbon_min,
-    )
-    if carbon_max is not None:
-        statement = statement.where(Remains.carbon_14_pmc <= carbon_max)
-    if title:
-        statement = statement.where(Remains.title.ilike(f"%{title.strip()}%"))
+    statement = remain_query(researcher_id).where(*published_filters(carbon_min, carbon_max, title))
     result = await db.execute(statement.order_by(Remains.id).limit(limit))
     return [serialize_remain(row, researcher_id) for row in result.all()]
+
+
+@router.get(
+    "/remains/page",
+    response_model=RemainsPage,
+    tags=["Останки"],
+    summary="Получить страницу опубликованных останков",
+)
+async def list_remains_page(
+    db: Database,
+    researcher: OptionalResearcher,
+    carbon_min: Decimal = Query(default=Decimal("0"), ge=0, le=200),
+    carbon_max: Decimal | None = Query(default=None, ge=0, le=200),
+    title: str | None = Query(default=None, min_length=1, max_length=120),
+    page: int = Query(default=1, ge=1, le=2_147_483_647),
+    limit: int = Query(default=12, ge=1, le=100),
+):
+    researcher_id = researcher.id if researcher else 0
+    filters = published_filters(carbon_min, carbon_max, title)
+    total = await db.scalar(select(func.count()).select_from(Remains).where(*filters))
+    result = await db.execute(
+        remain_query(researcher_id)
+        .where(*filters)
+        .order_by(Remains.carbon_14_pmc, Remains.id)
+        .offset((page - 1) * limit)
+        .limit(limit)
+    )
+    return RemainsPage(total=total, page=page, limit=limit, data=[
+        serialize_remain(row, researcher_id) for row in result.all()
+    ])
+
+
+@router.post(
+    "/remains/feed/session",
+    status_code=204,
+    tags=["Останки"],
+    summary="Подготовить случайную ленту для браузера",
+)
+async def prepare_remains_feed(request: Request, response: Response, db: Database):
+    await feed_batch(request, db, feed_key(request, response))
 
 
 @router.get(
     "/remains/feed",
     response_model=RemainResponse,
     tags=["Останки"],
-    summary="Получить останок для ленты",
-    description="Публично возвращает первую опубликованную запись, запись по ID либо следующую запись при next=true.",
+    summary="Получить останок из случайной ленты или по ID",
 )
 async def get_remains_feed(
+    request: Request,
+    response: Response,
     db: Database,
     researcher: OptionalResearcher,
     remains_id: int | None = Query(default=None, gt=0),
@@ -364,22 +409,30 @@ async def get_remains_feed(
     researcher_id = researcher.id if researcher else 0
     if remains_id is not None and not next:
         row = await get_published_row(db, remains_id, researcher_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="Останки не найдены или не опубликованы")
-        return serialize_remain(row, researcher_id)
-    statement = remain_query(researcher_id).where(Remains.status == "published")
-    if remains_id is not None and next:
-        statement = statement.where(Remains.id > remains_id)
-    result = await db.execute(statement.order_by(Remains.id).limit(1))
-    row = result.first()
-    if row is None and remains_id is not None and next:
-        result = await db.execute(
-            remain_query(researcher_id).where(Remains.status == "published").order_by(Remains.id).limit(1)
-        )
-        row = result.first()
+    else:
+        key = feed_key(request, response)
+        batch = await feed_batch(request, db, key)
+        start = batch.index(remains_id) + 1 if remains_id in batch else 0
+        row = await first_published_in_batch(db, researcher_id, batch[start:])
+        if row is None and batch:
+            batch = await feed_batch(request, db, key, previous=batch)
+            row = await first_published_in_batch(db, researcher_id, batch)
     if row is None:
-        raise HTTPException(status_code=404, detail="Пока нет опубликованных останков")
+        raise HTTPException(status_code=404, detail="Останки не найдены или не опубликованы")
     return serialize_remain(row, researcher_id)
+
+
+async def first_published_in_batch(db: AsyncSession, researcher_id: int, ids: list[int]):
+    if not ids:
+        return None
+    positions = {remain_id: position for position, remain_id in enumerate(ids)}
+    result = await db.execute(
+        remain_query(researcher_id)
+        .where(Remains.status == "published", Remains.id.in_(ids))
+        .order_by(case(positions, value=Remains.id))
+        .limit(1)
+    )
+    return result.first()
 
 
 @router.get(

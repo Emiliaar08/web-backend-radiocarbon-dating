@@ -23,6 +23,13 @@ class RemainResponse(BaseModel):
     is_mine: int = 0
 
 
+class RemainsPage(BaseModel):
+    data: list[RemainResponse]
+    total: int
+    page: int
+    limit: int
+
+
 class PublishRemainRequest(BaseModel):
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=2000)]
     analysis_time_days: int = Field(gt=0, le=36500)

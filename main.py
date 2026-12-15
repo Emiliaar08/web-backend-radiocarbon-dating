@@ -34,7 +34,8 @@ app = FastAPI(
 @app.middleware("http")
 async def revalidate_pages(request, call_next):
     response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/remains") else "no-cache"
+    if "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/remains") else "no-cache"
     return response
 
 
